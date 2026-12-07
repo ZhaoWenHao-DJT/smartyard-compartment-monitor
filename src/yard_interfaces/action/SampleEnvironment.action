@@ -1,0 +1,9 @@
+uint8 samples
+---
+uint8 collected
+float32 mean_temperature_c
+float32 mean_humidity_pct
+---
+uint8 collected
+float32 temperature_c
+float32 humidity_pct

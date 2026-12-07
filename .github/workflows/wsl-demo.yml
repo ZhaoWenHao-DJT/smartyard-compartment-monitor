@@ -1,0 +1,70 @@
+name: Build and run the WSL demo
+on:
+  workflow_dispatch:
+    inputs:
+      rootfs_run:
+        description: 'Optional run ID of an unexpired jammy-rootfs artifact'
+        required: false
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ubuntu-rootfs:
+    if: inputs.rootfs_run == ''
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Prepare a Jammy ROS Humble root filesystem
+        run: |
+          docker pull ros:humble-ros-base-jammy
+          docker run --name rootfs ros:humble-ros-base-jammy bash -ec '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get -o Dir::Etc::sourceparts=- update
+            apt-get -o Dir::Etc::sourceparts=- install -y --no-install-recommends xvfb xterm xdotool x11-apps imagemagick xfonts-base xauth
+            command -v colcon
+            apt-get clean
+            rm -rf /var/lib/apt/lists/*
+          '
+          docker export rootfs | gzip -1 > jammy.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jammy-rootfs
+          path: jammy.tar.gz
+          retention-days: 1
+          compression-level: 0
+  wsl-demo:
+    needs: ubuntu-rootfs
+    if: ${{ !cancelled() && (needs.ubuntu-rootfs.result == 'success' || inputs.rootfs_run != '') }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: jammy-rootfs
+          path: runtime
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.rootfs_run || github.run_id }}
+      - name: Import Ubuntu 22.04 into WSL
+        shell: pwsh
+        run: |
+          $rootfs = (Resolve-Path runtime/jammy.tar.gz).Path
+          $install = Join-Path $env:RUNNER_TEMP 'yard-ubuntu'
+          wsl --import YardHumble $install $rootfs --version 2
+          if ($LASTEXITCODE -ne 0) {
+            wsl --import YardHumble $install $rootfs --version 1
+            if ($LASTEXITCODE -ne 0) { throw 'WSL import failed' }
+          }
+          wsl --list --verbose
+      - name: Build the packages and capture live terminals
+        shell: pwsh
+        run: |
+          wsl -d YardHumble -- bash scripts/run-wsl.sh
+          if ($LASTEXITCODE -ne 0) { throw 'ROS 2 demonstration failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: terminal-captures
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 3
